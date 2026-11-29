@@ -43,8 +43,7 @@ const GROUPS: NavGroup[] = [
       { href: "/mentorship/sessions", label: "Upcoming Sessions" },
       { href: "/planner", label: "Study Planner" },
       // "Analysis" (was "Performance") absorbs what used to be the
-      // standalone History page. Its second section, "Systems Covered", is a
-      // tab inside this page (/history?view=systems), not a menu item.
+      // standalone History page.
       { href: "/history", label: "Analysis" },
     ],
   },
@@ -91,6 +90,9 @@ export default function NavBar({
   // Demo team. Checked client-side (is_demo_team() database function) so no
   // extra prop has to be threaded through every page that renders AppShell.
   const [isDemoTeam, setIsDemoTeam] = useState(false);
+  // True for students signed in with a @martinus.edu email - they get an
+  // Attendance link under Analysis.
+  const [isMartinus, setIsMartinus] = useState(false);
   // Below the md breakpoint the sidebar is an off-canvas drawer (closed by
   // default) toggled by the hamburger button, auto-closing on route change.
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -141,6 +143,27 @@ export default function NavBar({
     };
   }, []);
 
+  // Whether the signed-in user has a @martinus.edu email.
+  useEffect(() => {
+    let cancelled = false;
+    async function checkMartinus() {
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        const email = (user?.email ?? "").toLowerCase();
+        if (!cancelled) setIsMartinus(email.endsWith("@martinus.edu"));
+      } catch {
+        // ignore - the link just stays hidden
+      }
+    }
+    checkMartinus();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Role split: students get the full student nav; mentors get ONLY the
   // mentor links; admins get ONLY the admin links (plus the mentor links if
   // they are also a mentor). No student features for mentors/admins.
@@ -159,11 +182,14 @@ export default function NavBar({
       { href: "/mentorship/viewing", label: "Viewing" },
     ],
   };
-  const visibleGroups: NavGroup[] = isStudent
-    ? GROUPS.filter((group) => contentPublished || !GATED_GROUP_TITLES.has(group.title))
-    : isMentor
-    ? [mentorGroup]
-    : [];
+  const studentGroups: NavGroup[] = GROUPS.filter(
+    (group) => contentPublished || !GATED_GROUP_TITLES.has(group.title)
+  ).map((group) =>
+    group.title === "Mentorship" && isMartinus
+      ? { ...group, items: [...group.items, { href: "/attendance", label: "Attendance" }] }
+      : group
+  );
+  const visibleGroups: NavGroup[] = isStudent ? studentGroups : isMentor ? [mentorGroup] : [];
 
   // Mentors and admins who are also on the demo team get a link to the Demo
   // team page (every new student, WhatsApp buttons, notes, suggest a mentor).
