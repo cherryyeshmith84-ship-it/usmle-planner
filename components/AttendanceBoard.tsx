@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import { addDaysIso } from "@/lib/plannerCalendar";
 
 export interface BoardStudent {
   id: string;
@@ -12,6 +13,10 @@ export interface BoardStudent {
 
 type Status = "present" | "absent";
 type Entry = { status: Status; reason: string | null };
+// student id -> date (YYYY-MM-DD) -> entry, for the week being shown
+type WeekRecords = Record<string, Record<string, Entry>>;
+
+const DAY_LETTERS = ["M", "T", "W", "T", "F", "S", "S"];
 
 const STYLE = {
   present: { bg: "#bbf7d0", text: "#14532d", border: "#4ade80" },
@@ -24,10 +29,20 @@ function usDate(date: string): string {
   return y && m && d ? `${m}/${d}/${y}` : date;
 }
 
+/** Monday of the week containing the given date. */
+function mondayOf(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay(); // 0 = Sunday
+  dt.setUTCDate(dt.getUTCDate() + (dow === 0 ? -6 : 1 - dow));
+  return dt.toISOString().slice(0, 10);
+}
+
 /**
  * Mentor / admin attendance dashboard: every @martinus.edu student on one
- * page for the chosen day. Present turns the row green; Absent asks for a
- * reason and turns it red; untouched rows stay white.
+ * page for the chosen day, plus a small Mon-Sun strip per student showing the
+ * whole week (green = present, red = absent, white = not marked). Present
+ * turns the row green; Absent asks for a reason and turns it red.
  */
 export default function AttendanceBoard({
   students,
@@ -37,7 +52,7 @@ export default function AttendanceBoard({
   initialDate: string;
 }) {
   const [date, setDate] = useState(initialDate);
-  const [records, setRecords] = useState<Record<string, Entry>>({});
+  const [records, setRecords] = useState<WeekRecords>({});
   const [loading, setLoading] = useState(true);
   const [asking, setAsking] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -45,38 +60,53 @@ export default function AttendanceBoard({
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
 
+  const weekStart = mondayOf(date);
+  const weekDays = useMemo(() => Array.from({ length: 7 }, (_, i) => addDaysIso(weekStart, i)), [weekStart]);
+
+  // Load the whole week for every student (only refetches when the week
+  // changes, not when you pick another day inside the same week).
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
-      setAsking({});
       setError(null);
       const supabase = createClient();
       const ids = students.map((s) => s.id);
       const { data, error: loadError } = ids.length
         ? await supabase
             .from("student_attendance")
-            .select("student_id, status, reason")
-            .eq("attendance_date", date)
+            .select("student_id, attendance_date, status, reason")
+            .gte("attendance_date", weekStart)
+            .lte("attendance_date", addDaysIso(weekStart, 6))
             .in("student_id", ids)
         : { data: [], error: null };
       if (cancelled) return;
       if (loadError) setError(loadError.message);
-      const map: Record<string, Entry> = {};
-      const nextDrafts: Record<string, string> = {};
-      for (const r of (data ?? []) as { student_id: string; status: Status; reason: string | null }[]) {
-        map[r.student_id] = { status: r.status, reason: r.reason };
-        if (r.reason) nextDrafts[r.student_id] = r.reason;
+      const map: WeekRecords = {};
+      for (const r of (data ?? []) as {
+        student_id: string;
+        attendance_date: string;
+        status: Status;
+        reason: string | null;
+      }[]) {
+        if (!map[r.student_id]) map[r.student_id] = {};
+        map[r.student_id][r.attendance_date] = { status: r.status, reason: r.reason };
       }
       setRecords(map);
-      setDrafts(nextDrafts);
       setLoading(false);
     }
     load();
     return () => {
       cancelled = true;
     };
-  }, [date, students]);
+  }, [weekStart, students]);
+
+  // Picking another day clears any half-typed reasons.
+  useEffect(() => {
+    setAsking({});
+    setDrafts({});
+    setError(null);
+  }, [date]);
 
   async function save(studentId: string, status: Status | null, reason: string | null) {
     if (savingId) return;
@@ -84,10 +114,10 @@ export default function AttendanceBoard({
     setSavingId(studentId);
     setError(null);
     setRecords((prev) => {
-      const copy = { ...prev };
-      if (status) copy[studentId] = { status, reason };
-      else delete copy[studentId];
-      return copy;
+      const student = { ...(prev[studentId] ?? {}) };
+      if (status) student[date] = { status, reason };
+      else delete student[date];
+      return { ...prev, [studentId]: student };
     });
 
     const supabase = createClient();
@@ -127,7 +157,7 @@ export default function AttendanceBoard({
   }
 
   function saveAbsent(studentId: string) {
-    const reason = (drafts[studentId] ?? "").trim();
+    const reason = (drafts[studentId] ?? records[studentId]?.[date]?.reason ?? "").trim();
     if (!reason) {
       setError("Please enter the reason for the absence.");
       return;
@@ -147,19 +177,40 @@ export default function AttendanceBoard({
     let present = 0;
     let absent = 0;
     for (const s of students) {
-      const e = records[s.id];
+      const e = records[s.id]?.[date];
       if (e?.status === "present") present++;
       else if (e?.status === "absent") absent++;
     }
     return { present, absent, unmarked: students.length - present - absent };
-  }, [students, records]);
+  }, [students, records, date]);
 
   return (
     <div>
       <div className="card mb-4 flex flex-wrap items-end gap-4">
         <div>
           <label className="label">Date</label>
-          <input type="date" className="input" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDate(addDaysIso(date, -1))}
+              className="btn-secondary text-xs px-2 py-2"
+              aria-label="Previous day"
+            >
+              &larr;
+            </button>
+            <input type="date" className="input" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+            <button
+              type="button"
+              onClick={() => setDate(addDaysIso(date, 1))}
+              className="btn-secondary text-xs px-2 py-2"
+              aria-label="Next day"
+            >
+              &rarr;
+            </button>
+            <button type="button" onClick={() => setDate(initialDate)} className="btn-secondary text-xs px-2 py-2">
+              Today
+            </button>
+          </div>
         </div>
         <div className="flex-1 min-w-[180px]">
           <label className="label">Search student</label>
@@ -178,7 +229,8 @@ export default function AttendanceBoard({
       </div>
 
       <p className="text-sm text-slate-400 mb-3">
-        Attendance for <b>{usDate(date)}</b>. Present turns the box green. Absent asks for a reason and turns it red.
+        Attendance for <b>{usDate(date)}</b> (week of {usDate(weekStart)}). Present turns the box green. Absent asks
+        for a reason and turns it red. Click a small day box to jump to that day.
       </p>
       {error && <p className="text-sm text-red-400 mb-3">{error}</p>}
 
@@ -189,9 +241,16 @@ export default function AttendanceBoard({
       ) : (
         <div className="space-y-2">
           {visible.map((s) => {
-            const entry = records[s.id];
+            const week = records[s.id] ?? {};
+            const entry = week[date];
             const style = entry ? STYLE[entry.status] : STYLE.none;
             const showReason = asking[s.id] || entry?.status === "absent";
+            let weekPresent = 0;
+            let weekAbsent = 0;
+            for (const day of weekDays) {
+              if (week[day]?.status === "present") weekPresent++;
+              else if (week[day]?.status === "absent") weekAbsent++;
+            }
             return (
               <div
                 key={s.id}
@@ -208,6 +267,43 @@ export default function AttendanceBoard({
                     <p className="font-semibold truncate">{s.full_name || "Student"}</p>
                     <p className="text-xs truncate" style={{ opacity: 0.75 }}>{s.email}</p>
                   </div>
+
+                  {/* This week: one little box per day */}
+                  <div>
+                    <div className="flex items-center gap-1">
+                      {weekDays.map((day, i) => {
+                        const e = week[day];
+                        const boxStyle = e ? STYLE[e.status] : STYLE.none;
+                        const isSelected = day === date;
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onClick={() => setDate(day)}
+                            title={`${usDate(day)} - ${
+                              e ? (e.status === "present" ? "Present" : `Absent: ${e.reason ?? ""}`) : "Not marked"
+                            }`}
+                            className="flex flex-col items-center gap-0.5"
+                          >
+                            <span className="text-[9px] font-semibold leading-none" style={{ opacity: 0.7 }}>
+                              {DAY_LETTERS[i]}
+                            </span>
+                            <span
+                              className="block w-6 h-6 rounded-md"
+                              style={{
+                                backgroundColor: boxStyle.bg,
+                                border: `2px solid ${isSelected ? "#0f172a" : boxStyle.border}`,
+                              }}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] mt-1 text-center" style={{ opacity: 0.75 }}>
+                      Week: {weekPresent}P / {weekAbsent}A
+                    </p>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -264,7 +360,7 @@ export default function AttendanceBoard({
                     <input
                       className="input flex-1 min-w-[200px]"
                       placeholder="Reason for absence (required)"
-                      value={drafts[s.id] ?? ""}
+                      value={drafts[s.id] ?? entry?.reason ?? ""}
                       onChange={(e) => setDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))}
                     />
                     <button
