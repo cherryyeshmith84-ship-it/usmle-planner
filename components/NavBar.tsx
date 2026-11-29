@@ -175,6 +175,8 @@ export default function NavBar({
       // Booked sessions, notes and student feedback live on this page.
       { href: "/mentorship/sessions", label: "Upcoming Sessions" },
       { href: "/mentorship/students", label: "Students" },
+      // Mark @martinus.edu students present / absent, all on one page.
+      { href: "/mentorship/attendance", label: "Attendance" },
       // Mentor-wide, day-by-day assignment plans per system (see
       // MentorTemplatesManager.tsx).
       { href: "/mentorship/templates", label: "Planner Templates" },
@@ -295,6 +297,9 @@ export default function NavBar({
               Admin
             </p>
             <div className="flex flex-col gap-1">
+              <Link href="/mentorship/attendance" className={linkClass("/mentorship/attendance")}>
+                Attendance
+              </Link>
               <Link
                 href="/admin"
                 className="text-sm font-medium px-3 py-2.5 rounded-lg text-brand-300 bg-brand-900/40 hover:bg-brand-900/40"
