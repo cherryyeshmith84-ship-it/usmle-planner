@@ -25,6 +25,8 @@ import PlannerCalendar from "@/components/PlannerCalendar";
 import MentorChatPanel from "@/components/MentorChatPanel";
 import MentorStudentTabs, { type StudentTabDef } from "@/components/MentorStudentTabs";
 import QBankSystemBreakdown from "@/components/QBankSystemBreakdown";
+import StudentProgressGraphs, { type GraphBlock, type GraphReport } from "@/components/StudentProgressGraphs";
+import ShelfAnalysis from "@/components/ShelfAnalysis";
 import { computeQBankSystemBreakdown } from "@/lib/qbankBlockStats";
 import StudentTopicChecklist, { type TopicChecklistRow } from "@/components/StudentTopicChecklist";
 import AttendanceCalendar, { type AttendanceRecord } from "@/components/AttendanceCalendar";
@@ -50,14 +52,6 @@ const TREND_STYLE: Record<string, string> = {
   unknown: "text-slate-500",
 };
 
-function scoreBadgeClass(pct: number | null) {
-  if (pct === null) return "bg-slate-800 text-slate-300";
-  if (pct >= 75) return "bg-green-900/40 text-green-400";
-  if (pct >= 60) return "bg-yellow-900/40 text-yellow-400";
-  if (pct >= 45) return "bg-orange-900/40 text-orange-400";
-  return "bg-red-900/40 text-red-400";
-}
-
 /**
  * "Student progress" view a mentor can open for a specific student. Score
  * reports stay upload-only by the student - a mentor can only view and
@@ -74,6 +68,10 @@ function scoreBadgeClass(pct: number | null) {
  * tabs (Sessions, Messages, meeting link, personal notes, study plan) stay
  * mentor-only. RLS already allows admins to write mentor_plan_tasks,
  * mentor_daily_notes and student_planner_settings.
+ *
+ * ANALYSIS tab: the same graphs the student sees (exam graph, score by
+ * system / discipline, qbank graphs). Step 2 / Shelf students get the
+ * subject version plus the by-subject analysis.
  *
  * ATTENDANCE: students with a @martinus.edu email get an extra Attendance
  * tab (right after Analysis). The student's mentor and admins can mark days
@@ -269,12 +267,14 @@ export default async function StudentProgressPage({ params }: { params: { studen
   const systemStrengths = computeSystemStrengths(scoreReports).slice(0, 5);
   const disciplineStrengths = computeDisciplineStrengths(scoreReports).slice(0, 5);
 
-  const regularReports = scoreReports.filter((r) => r.exam_type !== "question_level");
-  const comparisonReports = [...regularReports].sort((a, b) => (a.taken_date ?? "").localeCompare(b.taken_date ?? ""));
-  const allSystemStrengths = computeSystemStrengths(regularReports);
-  const allDisciplineStrengths = computeDisciplineStrengths(regularReports);
-
   const qbankBreakdown = computeQBankSystemBreakdown(uworldBlocks);
+
+  // Step 2 CK / Shelf students get the subject version of the Analysis tab.
+  const isStep2Student = student.exam_track === "step2" || student.exam_track === "subject";
+  // Same graphs the student sees on their own Analysis page. Every uploaded
+  // report counts, including question-level reports (CBSE 1, CBSE 2...).
+  const graphReports = scoreReports as unknown as GraphReport[];
+  const graphBlocks = uworldBlocks as unknown as GraphBlock[];
 
   // Attendance - only for students with a @martinus.edu email. The student's
   // mentor and admins can edit; viewers (and anyone else) see it read-only.
@@ -311,6 +311,8 @@ export default async function StudentProgressPage({ params }: { params: { studen
           <p className="text-sm">
             {student.exam_track === "subject"
               ? `Subject exams${student.subject_name ? ` - ${student.subject_name}` : ""}`
+              : student.exam_track === "step2"
+              ? "Step 2 / Shelf exams"
               : student.exam_track === "step1"
               ? "Step 1 (CBSE)"
               : "Not set"}
@@ -364,7 +366,7 @@ export default async function StudentProgressPage({ params }: { params: { studen
         </div>
       )}
 
-      {canEdit && (
+      {canEdit && !isStep2Student && (
         <StudentTopicChecklist
           studentId={params.studentId}
           mentorId={myMentorRecord!.id}
@@ -481,15 +483,58 @@ export default async function StudentProgressPage({ params }: { params: { studen
 
   const analysisContent = (
     <div className="space-y-8">
+      {/* Graphs - the same ones the student sees on their own Analysis page. */}
       <div>
-        {scoreReports.length === 0 ? (
-          <p className="text-sm text-slate-500">No score reports uploaded yet.</p>
-        ) : (
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div className="card">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Weakest systems</p>
-              <div className="space-y-1.5">
-                {systemStrengths.map((s) => (
+        <h2 className="text-lg font-bold mb-3">Progress graphs</h2>
+        {scoreReports.length === 0 && uworldBlocks.length === 0 && (
+          <p className="text-sm text-slate-500 mb-3">No score reports uploaded yet.</p>
+        )}
+        <StudentProgressGraphs reports={graphReports} blocks={graphBlocks} shelf={isStep2Student} />
+      </div>
+
+      {isStep2Student && (
+        <div>
+          <h2 className="text-lg font-bold mb-3">By subject</h2>
+          <ShelfAnalysis reports={scoreReports as unknown as React.ComponentProps<typeof ShelfAnalysis>["reports"]} />
+        </div>
+      )}
+
+      {!isStep2Student && scoreReports.length > 0 && (
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div className="card">
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Weakest systems</p>
+            <div className="space-y-1.5">
+              {systemStrengths.map((s) => (
+                <div key={s.system} className="flex items-start justify-between gap-3 text-sm">
+                  <span className="flex-1 min-w-0 leading-snug">{s.system}</span>
+                  <span className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                    <span className="text-slate-400">
+                      {s.averagePercent}% <span className={TREND_STYLE[s.trend]}>{TREND_LABEL[s.trend]}</span>
+                    </span>
+                    {canEdit && (
+                      <AssignToPlanButton
+                        studentId={params.studentId}
+                        mentorId={myMentorRecord!.id}
+                        title={`Review ${s.system}`}
+                        detail={`Weak system - ${s.averagePercent}% average${
+                          s.trend !== "unknown" ? `, ${TREND_LABEL[s.trend].toLowerCase()}` : ""
+                        }`}
+                      />
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="card">
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
+              Weakest disciplines
+            </p>
+            <div className="space-y-1.5">
+              {disciplineStrengths.length === 0 ? (
+                <p className="text-sm text-slate-500">No discipline breakdown available.</p>
+              ) : (
+                disciplineStrengths.map((s) => (
                   <div key={s.system} className="flex items-start justify-between gap-3 text-sm">
                     <span className="flex-1 min-w-0 leading-snug">{s.system}</span>
                     <span className="flex items-center gap-2 shrink-0 whitespace-nowrap">
@@ -501,128 +546,19 @@ export default async function StudentProgressPage({ params }: { params: { studen
                           studentId={params.studentId}
                           mentorId={myMentorRecord!.id}
                           title={`Review ${s.system}`}
-                          detail={`Weak system - ${s.averagePercent}% average${
+                          detail={`Weak discipline - ${s.averagePercent}% average${
                             s.trend !== "unknown" ? `, ${TREND_LABEL[s.trend].toLowerCase()}` : ""
                           }`}
                         />
                       )}
                     </span>
                   </div>
-                ))}
-              </div>
-            </div>
-            <div className="card">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
-                Weakest disciplines
-              </p>
-              <div className="space-y-1.5">
-                {disciplineStrengths.length === 0 ? (
-                  <p className="text-sm text-slate-500">No discipline breakdown available.</p>
-                ) : (
-                  disciplineStrengths.map((s) => (
-                    <div key={s.system} className="flex items-start justify-between gap-3 text-sm">
-                      <span className="flex-1 min-w-0 leading-snug">{s.system}</span>
-                      <span className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-                        <span className="text-slate-400">
-                          {s.averagePercent}% <span className={TREND_STYLE[s.trend]}>{TREND_LABEL[s.trend]}</span>
-                        </span>
-                        {canEdit && (
-                          <AssignToPlanButton
-                            studentId={params.studentId}
-                            mentorId={myMentorRecord!.id}
-                            title={`Review ${s.system}`}
-                            detail={`Weak discipline - ${s.averagePercent}% average${
-                              s.trend !== "unknown" ? `, ${TREND_LABEL[s.trend].toLowerCase()}` : ""
-                            }`}
-                          />
-                        )}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
+                ))
+              )}
             </div>
           </div>
-        )}
-
-        {comparisonReports.length > 1 && (
-          <div className="card overflow-x-auto mt-4">
-            <p className="text-sm font-semibold mb-3">Progress by system</p>
-            <table className="min-w-full text-xs">
-              <thead>
-                <tr className="text-left text-slate-500">
-                  <th className="pr-3 py-1">System</th>
-                  {comparisonReports.map((r) => (
-                    <th key={r.id} className="px-2 py-1 whitespace-nowrap">
-                      {r.taken_date ?? "?"}
-                      <br />
-                      <span className="text-slate-600">{r.exam_name}</span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {allSystemStrengths.map((s) => (
-                  <tr key={s.system} className="border-t border-slate-800">
-                    <td className="pr-3 py-1.5 text-slate-300 whitespace-nowrap">{s.system}</td>
-                    {comparisonReports.map((r) => {
-                      const pct = r.system_breakdown?.[s.system];
-                      return (
-                        <td key={r.id} className="px-2 py-1.5 text-center">
-                          {typeof pct === "number" ? (
-                            <span className={`rounded-full px-1.5 py-0.5 ${scoreBadgeClass(pct)}`}>{pct}</span>
-                          ) : (
-                            <span className="text-slate-700">-</span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {comparisonReports.length > 1 && allDisciplineStrengths.length > 0 && (
-          <div className="card overflow-x-auto mt-4">
-            <p className="text-sm font-semibold mb-3">Progress by discipline</p>
-            <table className="min-w-full text-xs">
-              <thead>
-                <tr className="text-left text-slate-500">
-                  <th className="pr-3 py-1">Discipline</th>
-                  {comparisonReports.map((r) => (
-                    <th key={r.id} className="px-2 py-1 whitespace-nowrap">
-                      {r.taken_date ?? "?"}
-                      <br />
-                      <span className="text-slate-600">{r.exam_name}</span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {allDisciplineStrengths.map((s) => (
-                  <tr key={s.system} className="border-t border-slate-800">
-                    <td className="pr-3 py-1.5 text-slate-300 whitespace-nowrap">{s.system}</td>
-                    {comparisonReports.map((r) => {
-                      const pct = r.discipline_breakdown?.[s.system];
-                      return (
-                        <td key={r.id} className="px-2 py-1.5 text-center">
-                          {typeof pct === "number" ? (
-                            <span className={`rounded-full px-1.5 py-0.5 ${scoreBadgeClass(pct)}`}>{pct}</span>
-                          ) : (
-                            <span className="text-slate-700">-</span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       <div>
         <h2 className="text-lg font-bold mb-3">Question bank performance</h2>
