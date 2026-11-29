@@ -270,7 +270,10 @@ export default async function StudentProgressPage({ params }: { params: { studen
   const qbankBreakdown = computeQBankSystemBreakdown(uworldBlocks);
 
   // Step 2 CK / Shelf students get the subject version of the Analysis tab.
-  const isStep2Student = student.exam_track === "step2" || student.exam_track === "subject";
+  // The track is compared as plain text because the shared type only lists
+  // "step1" | "subject" while the database also stores "step2".
+  const examTrack = (student.exam_track ?? "") as string;
+  const isStep2Student = examTrack === "step2" || examTrack === "subject";
   // Same graphs the student sees on their own Analysis page. Every uploaded
   // report counts, including question-level reports (CBSE 1, CBSE 2...).
   const graphReports = scoreReports as unknown as GraphReport[];
@@ -309,11 +312,11 @@ export default async function StudentProgressPage({ params }: { params: { studen
         <div>
           <p className="label">Track</p>
           <p className="text-sm">
-            {student.exam_track === "subject"
+            {examTrack === "subject"
               ? `Subject exams${student.subject_name ? ` - ${student.subject_name}` : ""}`
-              : student.exam_track === "step2"
+              : examTrack === "step2"
               ? "Step 2 / Shelf exams"
-              : student.exam_track === "step1"
+              : examTrack === "step1"
               ? "Step 1 (CBSE)"
               : "Not set"}
           </p>
