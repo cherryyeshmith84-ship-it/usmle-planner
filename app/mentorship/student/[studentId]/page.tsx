@@ -14,20 +14,20 @@ import type { PlanTask } from "@/lib/planTasks";
 import type { UWorldBlock } from "@/lib/uworldBlocks";
 import { easternDateStringNow } from "@/lib/timezone";
 import AppShell from "@/components/AppShell";
+import StudyPlanEditor from "@/components/StudyPlanEditor";
 import MeetingLinkEditor from "@/components/MeetingLinkEditor";
-import SessionNotesPanel from "@/components/SessionNotesPanel";
+import StudentNotesEditor from "@/components/StudentNotesEditor";
 import MentorScoreReportRow from "@/components/MentorScoreReportRow";
+import AssignToPlanButton from "@/components/AssignToPlanButton";
 import PlannerStartDateControl from "@/components/PlannerStartDateControl";
 import SelfAssignedTasksToggle from "@/components/SelfAssignedTasksToggle";
 import PlannerCalendar from "@/components/PlannerCalendar";
 import MentorChatPanel from "@/components/MentorChatPanel";
-import MentorTeamCard from "@/components/MentorTeamCard";
 import MentorStudentTabs, { type StudentTabDef } from "@/components/MentorStudentTabs";
 import QBankSystemBreakdown from "@/components/QBankSystemBreakdown";
-import StudentProgressGraphs, { type GraphBlock, type GraphReport } from "@/components/StudentProgressGraphs";
-import AiExamReviewCard from "@/components/AiExamReviewCard";
 import { computeQBankSystemBreakdown } from "@/lib/qbankBlockStats";
 import StudentTopicChecklist, { type TopicChecklistRow } from "@/components/StudentTopicChecklist";
+import AttendanceCalendar, { type AttendanceRecord } from "@/components/AttendanceCalendar";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +35,19 @@ const STAGE_LABEL: Record<string, string> = {
   beginning: "Just starting",
   middle: "In the middle",
   end: "Final stretch",
+};
+
+const TREND_LABEL: Record<string, string> = {
+  improving: "↑ Improving",
+  declining: "↓ Declining",
+  flat: "→ Flat",
+  unknown: "",
+};
+const TREND_STYLE: Record<string, string> = {
+  improving: "text-green-400",
+  declining: "text-red-400",
+  flat: "text-slate-400",
+  unknown: "text-slate-500",
 };
 
 function scoreBadgeClass(pct: number | null) {
@@ -58,11 +71,13 @@ function scoreBadgeClass(pct: number | null) {
  * templates, repeat) - the tasks are filed under the student's linked
  * mentor (profiles.mentor_email -> mentors). If the student has no mentor
  * linked yet, the planner stays read-only with a note. The mentor-private
- * tabs (Sessions, Messages, meeting link, study plan) stay mentor-only.
- * On the Overview tab, admins and viewers now also SEE (read-only) the
- * Systems & Disciplines checklist and the "Analysis and plan" notes.
- * RLS already allows admins to write mentor_plan_tasks,
+ * tabs (Sessions, Messages, meeting link, personal notes, study plan) stay
+ * mentor-only. RLS already allows admins to write mentor_plan_tasks,
  * mentor_daily_notes and student_planner_settings.
+ *
+ * ATTENDANCE: students with a @martinus.edu email get an extra Attendance
+ * tab (right after Analysis). The student's mentor and admins can mark days
+ * Present / Absent; viewers and the student themselves see it read-only.
  */
 export default async function StudentProgressPage({ params }: { params: { studentId: string } }) {
   const supabase = createClient();
@@ -208,8 +223,6 @@ export default async function StudentProgressPage({ params }: { params: { studen
           .eq("mentor_id", myMentorRecord!.id)
           .maybeSingle()
       : Promise.resolve({ data: null }),
-    // Mentors read their own note; admins and viewers read whichever note
-    // exists for the student (read-only).
     canEdit
       ? supabase
           .from("mentor_student_notes")
@@ -217,13 +230,7 @@ export default async function StudentProgressPage({ params }: { params: { studen
           .eq("student_id", params.studentId)
           .eq("mentor_id", myMentorRecord!.id)
           .maybeSingle()
-      : supabase
-          .from("mentor_student_notes")
-          .select("*")
-          .eq("student_id", params.studentId)
-          .order("updated_at", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
+      : Promise.resolve({ data: null }),
     supabase.from("mentor_daily_notes").select("*").eq("student_id", params.studentId),
     supabase.from("mentor_plan_tasks").select("*").eq("student_id", params.studentId),
     supabase
@@ -259,6 +266,9 @@ export default async function StudentProgressPage({ params }: { params: { studen
   const studyResources = (resourcesRes.data ?? []) as StudyResource[];
   const topicChecklistRows = (topicChecklistRes.data ?? []) as TopicChecklistRow[];
 
+  const systemStrengths = computeSystemStrengths(scoreReports).slice(0, 5);
+  const disciplineStrengths = computeDisciplineStrengths(scoreReports).slice(0, 5);
+
   const regularReports = scoreReports.filter((r) => r.exam_type !== "question_level");
   const comparisonReports = [...regularReports].sort((a, b) => (a.taken_date ?? "").localeCompare(b.taken_date ?? ""));
   const allSystemStrengths = computeSystemStrengths(regularReports);
@@ -266,10 +276,18 @@ export default async function StudentProgressPage({ params }: { params: { studen
 
   const qbankBreakdown = computeQBankSystemBreakdown(uworldBlocks);
 
-  // Every uploaded report counts on the graphs, including question-level
-  // reports (CBSE 1, CBSE 2...).
-  const graphReports = scoreReports as unknown as GraphReport[];
-  const graphBlocks = uworldBlocks as unknown as GraphBlock[];
+  // Attendance - only for students with a @martinus.edu email. The student's
+  // mentor and admins can edit; viewers (and anyone else) see it read-only.
+  const isMartinusStudent = (student.email ?? "").toLowerCase().endsWith("@martinus.edu");
+  let attendanceRecords: AttendanceRecord[] = [];
+  if (isMartinusStudent) {
+    const { data: attendanceData } = await supabase
+      .from("student_attendance")
+      .select("attendance_date, status")
+      .eq("student_id", params.studentId);
+    attendanceRecords = (attendanceData ?? []) as AttendanceRecord[];
+  }
+  const attendanceCanEdit = canEdit || isAdmin;
 
   // --- Tab contents -------------------------------------------------------
 
@@ -346,24 +364,23 @@ export default async function StudentProgressPage({ params }: { params: { studen
         </div>
       )}
 
-      {/* Systems, Disciplines, Self Assessments and CBSE checklist - editable
-          by the student's mentor, read-only for admins and viewers. */}
-      <StudentTopicChecklist
-        studentId={params.studentId}
-        mentorId={canEdit ? myMentorRecord!.id : undefined}
-        initialRows={topicChecklistRows}
-        readOnly={!canEdit}
-      />
+      {canEdit && (
+        <StudentTopicChecklist
+          studentId={params.studentId}
+          mentorId={myMentorRecord!.id}
+          initialRows={topicChecklistRows}
+        />
+      )}
 
-      {/* Assessment and plan - per date, two boxes with microphones. Mentors
-          and admins can write (admin edits are filed under the student's
-          mentor); viewers see it read-only. The plan's lines become study
-          planner tasks. */}
-      <SessionNotesPanel
-        studentId={params.studentId}
-        canEdit={canEdit || isAdmin}
-        legacyNote={studentNote?.note ?? null}
-      />
+      {canEdit && (
+        <StudentNotesEditor
+          studentId={params.studentId}
+          mentorId={myMentorRecord!.id}
+          currentUserId={user.id}
+          initialNote={studentNote?.note ?? null}
+          initialUpdatedAt={studentNote?.updated_at ?? null}
+        />
+      )}
 
       {canEdit && (
         <MeetingLinkEditor
@@ -414,7 +431,6 @@ export default async function StudentProgressPage({ params }: { params: { studen
 
   const studyPlannerContent = (
     <div className="space-y-8">
-      <MentorTeamCard studentId={params.studentId} canManage={isAdmin} />
       {isAdmin && !canEdit && (
         <div className="card text-sm space-y-1">
           {adminPlannerEdit ? (
@@ -466,28 +482,194 @@ export default async function StudentProgressPage({ params }: { params: { studen
   const analysisContent = (
     <div className="space-y-8">
       <div>
-        <h2 className="text-lg font-bold mb-3">Progress graphs</h2>
-        <StudentProgressGraphs reports={graphReports} blocks={graphBlocks} />
-      </div>
+        {scoreReports.length === 0 ? (
+          <p className="text-sm text-slate-500">No score reports uploaded yet.</p>
+        ) : (
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="card">
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Weakest systems</p>
+              <div className="space-y-1.5">
+                {systemStrengths.map((s) => (
+                  <div key={s.system} className="flex items-start justify-between gap-3 text-sm">
+                    <span className="flex-1 min-w-0 leading-snug">{s.system}</span>
+                    <span className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                      <span className="text-slate-400">
+                        {s.averagePercent}% <span className={TREND_STYLE[s.trend]}>{TREND_LABEL[s.trend]}</span>
+                      </span>
+                      {canEdit && (
+                        <AssignToPlanButton
+                          studentId={params.studentId}
+                          mentorId={myMentorRecord!.id}
+                          title={`Review ${s.system}`}
+                          detail={`Weak system - ${s.averagePercent}% average${
+                            s.trend !== "unknown" ? `, ${TREND_LABEL[s.trend].toLowerCase()}` : ""
+                          }`}
+                        />
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="card">
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">
+                Weakest disciplines
+              </p>
+              <div className="space-y-1.5">
+                {disciplineStrengths.length === 0 ? (
+                  <p className="text-sm text-slate-500">No discipline breakdown available.</p>
+                ) : (
+                  disciplineStrengths.map((s) => (
+                    <div key={s.system} className="flex items-start justify-between gap-3 text-sm">
+                      <span className="flex-1 min-w-0 leading-snug">{s.system}</span>
+                      <span className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                        <span className="text-slate-400">
+                          {s.averagePercent}% <span className={TREND_STYLE[s.trend]}>{TREND_LABEL[s.trend]}</span>
+                        </span>
+                        {canEdit && (
+                          <AssignToPlanButton
+                            studentId={params.studentId}
+                            mentorId={myMentorRecord!.id}
+                            title={`Review ${s.system}`}
+                            detail={`Weak discipline - ${s.averagePercent}% average${
+                              s.trend !== "unknown" ? `, ${TREND_LABEL[s.trend].toLowerCase()}` : ""
+                            }`}
+                          />
+                        )}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
-      <AiExamReviewCard reportCount={scoreReports.length} hasMentorPlan={!!studyPlan} studentId={params.studentId} />
+        {comparisonReports.length > 1 && (
+          <div className="card overflow-x-auto mt-4">
+            <p className="text-sm font-semibold mb-3">Progress by system</p>
+            <table className="min-w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="pr-3 py-1">System</th>
+                  {comparisonReports.map((r) => (
+                    <th key={r.id} className="px-2 py-1 whitespace-nowrap">
+                      {r.taken_date ?? "?"}
+                      <br />
+                      <span className="text-slate-600">{r.exam_name}</span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {allSystemStrengths.map((s) => (
+                  <tr key={s.system} className="border-t border-slate-800">
+                    <td className="pr-3 py-1.5 text-slate-300 whitespace-nowrap">{s.system}</td>
+                    {comparisonReports.map((r) => {
+                      const pct = r.system_breakdown?.[s.system];
+                      return (
+                        <td key={r.id} className="px-2 py-1.5 text-center">
+                          {typeof pct === "number" ? (
+                            <span className={`rounded-full px-1.5 py-0.5 ${scoreBadgeClass(pct)}`}>{pct}</span>
+                          ) : (
+                            <span className="text-slate-700">-</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {comparisonReports.length > 1 && allDisciplineStrengths.length > 0 && (
+          <div className="card overflow-x-auto mt-4">
+            <p className="text-sm font-semibold mb-3">Progress by discipline</p>
+            <table className="min-w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="pr-3 py-1">Discipline</th>
+                  {comparisonReports.map((r) => (
+                    <th key={r.id} className="px-2 py-1 whitespace-nowrap">
+                      {r.taken_date ?? "?"}
+                      <br />
+                      <span className="text-slate-600">{r.exam_name}</span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {allDisciplineStrengths.map((s) => (
+                  <tr key={s.system} className="border-t border-slate-800">
+                    <td className="pr-3 py-1.5 text-slate-300 whitespace-nowrap">{s.system}</td>
+                    {comparisonReports.map((r) => {
+                      const pct = r.discipline_breakdown?.[s.system];
+                      return (
+                        <td key={r.id} className="px-2 py-1.5 text-center">
+                          {typeof pct === "number" ? (
+                            <span className={`rounded-full px-1.5 py-0.5 ${scoreBadgeClass(pct)}`}>{pct}</span>
+                          ) : (
+                            <span className="text-slate-700">-</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       <div>
-        {scoreReports.length === 0 && <p className="text-sm text-slate-500">No score reports uploaded yet.</p>}
+        <h2 className="text-lg font-bold mb-3">Question bank performance</h2>
+        <QBankSystemBreakdown cells={qbankBreakdown} />
       </div>
+
+      {canEdit && (
+        <div>
+          <h2 className="text-lg font-bold mb-3">Study plan</h2>
+          <StudyPlanEditor
+            studentId={params.studentId}
+            mentorId={myMentorRecord!.id}
+            currentUserId={user.id}
+            initialContent={studyPlan?.content ?? null}
+            initialUpdatedAt={studyPlan?.updated_at ?? null}
+          />
+        </div>
+      )}
 
       {scoreReports.length > 0 && (
         <div>
           <h2 className="text-lg font-bold mb-3">Score reports</h2>
           <div className="space-y-2">
             {scoreReports.map((r) => (
-              <MentorScoreReportRow key={r.id} report={r} canReview={canEdit} canEdit={isAdmin} />
+              <MentorScoreReportRow key={r.id} report={r} canReview={canEdit} />
             ))}
           </div>
         </div>
       )}
     </div>
   );
+
+  const attendanceContent = isMartinusStudent ? (
+    <div>
+      <p className="text-sm text-slate-400 mb-4">
+        {attendanceCanEdit
+          ? "Mark this student's attendance day by day. The student and any viewers can see it but cannot change it."
+          : "Read-only view of this student's attendance."}
+      </p>
+      <AttendanceCalendar
+        studentId={params.studentId}
+        initialRecords={attendanceRecords}
+        canEdit={attendanceCanEdit}
+        todayIso={easternDateStringNow()}
+      />
+    </div>
+  ) : null;
 
   const messagesContent = canEdit ? (
     <MentorChatPanel
@@ -502,6 +684,7 @@ export default async function StudentProgressPage({ params }: { params: { studen
     ...(canEdit ? [{ id: "sessions", label: "Sessions", content: sessionsContent }] : []),
     { id: "planner", label: "Study Planner", content: studyPlannerContent },
     { id: "analysis", label: "Analysis", content: analysisContent },
+    ...(isMartinusStudent ? [{ id: "attendance", label: "Attendance", content: attendanceContent }] : []),
     ...(canEdit ? [{ id: "messages", label: "Messages", content: messagesContent }] : []),
   ];
 
