@@ -10,9 +10,11 @@ import AttendanceBoard, { type BoardStudent } from "@/components/AttendanceBoard
 export const dynamic = "force-dynamic";
 
 /**
- * Attendance dashboard for mentors and admins: @martinus.edu STUDENTS on one
- * page. A mentor sees their own students (main mentor or co-mentor); an
- * admin sees every one. Mentors, viewers and admins are never listed.
+ * Attendance dashboard for mentors: ONLY the signed-in mentor's own
+ * @martinus.edu students (students who linked them as mentor, plus students
+ * they were added to as a co-mentor). Mentors, viewers and admins are never
+ * listed as students. An admin who is not also a mentor sees everyone here;
+ * the full list for admins lives on Admin -> Attendance.
  */
 export default async function MentorAttendancePage() {
   const supabase = createClient();
@@ -59,7 +61,8 @@ export default async function MentorAttendancePage() {
       !viewerEmails.has((p.email ?? "").trim().toLowerCase())
   );
 
-  if (!isAdmin && myMentor) {
+  // A mentor (even one who is also an admin) only ever sees their own students.
+  if (myMentor) {
     const { data: coRows } = await supabase
       .from("student_co_mentors")
       .select("student_id")
@@ -78,8 +81,8 @@ export default async function MentorAttendancePage() {
       <main className="flex-1 px-6 py-8 w-full">
         <h1 className="text-xl font-bold mb-1">Attendance</h1>
         <p className="text-sm text-slate-400 mb-6">
-          {isAdmin ? "All @martinus.edu students." : "Your @martinus.edu students."} Mentors and viewers are not
-          included. Students and viewers can see attendance but cannot change it.
+          {myMentor ? `Your @martinus.edu students (${board.length}).` : `All @martinus.edu students (${board.length}).`}{" "}
+          Mentors and viewers are not included. Students and viewers can see attendance but cannot change it.
         </p>
         <AttendanceBoard students={board} initialDate={easternDateStringNow()} />
       </main>
