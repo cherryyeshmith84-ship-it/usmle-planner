@@ -40,9 +40,9 @@ function mondayOf(date: string): string {
 
 /**
  * Mentor / admin attendance dashboard: every @martinus.edu student on one
- * page for the chosen day, plus a small Mon-Sun strip per student showing the
- * whole week (green = present, red = absent, white = not marked). Present
- * turns the row green; Absent asks for a reason and turns it red.
+ * page for the chosen day. Each student's row stays white; only the little
+ * Mon-Sun boxes change colour (green = present, red = absent, white = not
+ * marked). Absent asks for a reason.
  */
 export default function AttendanceBoard({
   students,
@@ -229,8 +229,9 @@ export default function AttendanceBoard({
       </div>
 
       <p className="text-sm text-slate-400 mb-3">
-        Attendance for <b>{usDate(date)}</b> (week of {usDate(weekStart)}). Present turns the box green. Absent asks
-        for a reason and turns it red. Click a small day box to jump to that day.
+        Attendance for <b>{usDate(date)}</b> (week of {usDate(weekStart)}). Mark Present or Absent for the selected
+        day and its small box turns green or red. Absent asks for a reason. Click a small day box to jump to that
+        day.
       </p>
       {error && <p className="text-sm text-red-400 mb-3">{error}</p>}
 
@@ -243,7 +244,6 @@ export default function AttendanceBoard({
           {visible.map((s) => {
             const week = records[s.id] ?? {};
             const entry = week[date];
-            const style = entry ? STYLE[entry.status] : STYLE.none;
             const showReason = asking[s.id] || entry?.status === "absent";
             let weekPresent = 0;
             let weekAbsent = 0;
@@ -256,9 +256,9 @@ export default function AttendanceBoard({
                 key={s.id}
                 className="rounded-xl px-4 py-3"
                 style={{
-                  backgroundColor: style.bg,
-                  color: style.text,
-                  border: `1px solid ${style.border}`,
+                  backgroundColor: STYLE.none.bg,
+                  color: STYLE.none.text,
+                  border: `1px solid ${STYLE.none.border}`,
                   opacity: loading ? 0.6 : 1,
                 }}
               >
@@ -268,7 +268,8 @@ export default function AttendanceBoard({
                     <p className="text-xs truncate" style={{ opacity: 0.75 }}>{s.email}</p>
                   </div>
 
-                  {/* This week: one little box per day */}
+                  {/* This week: one little box per day - these are the only
+                      parts that change colour. */}
                   <div>
                     <div className="flex items-center gap-1">
                       {weekDays.map((day, i) => {
@@ -340,7 +341,7 @@ export default function AttendanceBoard({
                         disabled={savingId === s.id}
                         onClick={() => save(s.id, null, null)}
                         className="text-xs font-medium underline"
-                        style={{ color: style.text }}
+                        style={{ color: STYLE.none.text }}
                       >
                         Clear
                       </button>
@@ -348,7 +349,7 @@ export default function AttendanceBoard({
                     <Link
                       href={`/mentorship/student/${s.id}`}
                       className="text-xs font-semibold underline"
-                      style={{ color: style.text }}
+                      style={{ color: STYLE.none.text }}
                     >
                       Open
                     </Link>
