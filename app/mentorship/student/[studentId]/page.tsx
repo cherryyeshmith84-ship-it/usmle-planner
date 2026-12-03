@@ -69,6 +69,9 @@ const TREND_STYLE: Record<string, string> = {
  * mentor-only. RLS already allows admins to write mentor_plan_tasks,
  * mentor_daily_notes and student_planner_settings.
  *
+ * TAB ORDER: Study Planner, Analysis, Attendance (martinus students only),
+ * Sessions, Overview, Messages.
+ *
  * ANALYSIS tab: the same graphs the student sees (exam graph, score by
  * system / discipline, qbank graphs). Step 2 / Shelf students get the
  * subject version plus the by-subject analysis.
@@ -618,12 +621,14 @@ export default async function StudentProgressPage({ params }: { params: { studen
     />
   ) : null;
 
+  // Tab order: Study Planner, Analysis, Attendance (martinus only), Sessions,
+  // Overview, Messages.
   const tabs: StudentTabDef[] = [
-    { id: "overview", label: "Overview", content: overviewContent },
-    ...(canEdit ? [{ id: "sessions", label: "Sessions", content: sessionsContent }] : []),
     { id: "planner", label: "Study Planner", content: studyPlannerContent },
     { id: "analysis", label: "Analysis", content: analysisContent },
     ...(isMartinusStudent ? [{ id: "attendance", label: "Attendance", content: attendanceContent }] : []),
+    ...(canEdit ? [{ id: "sessions", label: "Sessions", content: sessionsContent }] : []),
+    { id: "overview", label: "Overview", content: overviewContent },
     ...(canEdit ? [{ id: "messages", label: "Messages", content: messagesContent }] : []),
   ];
 
